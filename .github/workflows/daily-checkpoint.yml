@@ -1,0 +1,65 @@
+name: Daily S.A.B.E.R. Checkpoint
+
+on:
+  schedule:
+    # Runs at 06:00 UTC daily
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    # Allow manual trigger from GitHub Actions UI
+
+jobs:
+  publish-checkpoint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout audit log repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ODIA
+        run: |
+          pip install git+https://github.com/SynTechRev/ODIA.git@master#egg=oraculus-di-auditor
+
+      - name: Download latest audit log
+        env:
+          SABER_LOG_URL: ${{ secrets.SABER_LOG_URL }}
+        run: |
+          # Download the current saber.log from the deployment host
+          # SABER_LOG_URL must be set as a repo secret pointing to the
+          # endpoint that serves the current saber.log (e.g. a signed S3 URL
+          # or a self-hosted endpoint protected by SABER_LOG_TOKEN).
+          curl -fsSL -H "Authorization: Bearer ${{ secrets.SABER_LOG_TOKEN }}" \
+            "$SABER_LOG_URL" -o saber.log
+
+      - name: Generate checkpoint
+        run: |
+          python - << 'EOF'
+          import sys, pathlib, json
+          from datetime import UTC, datetime
+          sys.path.insert(0, ".")
+          from oraculus_di_auditor.legal.saber.audit_log import AuditLog
+
+          log = AuditLog("saber.log")
+          ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+          cp_path = pathlib.Path(f"saber-audit-{ts}.json")
+          root = log.write_checkpoint(cp_path)
+          print(f"root_hash={root}")
+          print(f"entries={log.entry_count()}")
+          print(f"checkpoint={cp_path}")
+          EOF
+
+      - name: Commit and push checkpoint
+        run: |
+          git config user.name  "saber-bot"
+          git config user.email "saber-bot@syntechrev.com"
+          git add "saber-audit-*.json"
+          git diff --cached --quiet || git commit -m "chore: daily S.A.B.E.R. checkpoint $(date -u +%Y-%m-%d)"
+          git push
